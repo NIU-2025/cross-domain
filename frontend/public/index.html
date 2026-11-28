@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>基于委托链的跨域数据共享系统 Demo</title>
+    <!-- 引入 TailwindCSS 快速美化 UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Vue 3 与 Axios CDN -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+</head>
+<body class="bg-slate-100 min-h-screen text-slate-800 font-sans">
+    <div id="app" class="max-w-7xl mx-auto p-6">
+        
+        <!-- 头部 Header -->
+        <header class="bg-white rounded-xl shadow-md p-6 mb-6 flex justify-between items-center border-l-4 border-blue-600">
+            <div>
+                <h1 class="text-2xl font-bold text-slate-900">基于区块链的多级跨域数据共享与撤销追踪系统</h1>
+                <p class="text-sm text-slate-500 mt-1">控制平面 (Solidity 智能合约)  与 数据平面 (CP-ABE 密码学) 完全分离架构</p>
+            </div>
+            <div class="flex items-center space-x-3 bg-slate-50 px-4 py-2 rounded-lg border">
+                <span class="w-3 h-3 bg-emerald-500 rounded-full animate-pulse"></span>
+                <span class="text-xs font-semibold text-slate-700">Ganache 本地网络已连接</span>
+            </div>
+        </header>
+
+        <!-- 标签页导航 TAB -->
+        <div class="flex space-x-2 border-b border-slate-200 mb-6">
+            <button @click="activeTab = 'domainA'" :class="activeTab === 'domainA' ? 'border-blue-600 text-blue-600 font-bold bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'" class="px-5 py-3 border-b-2 rounded-t-lg transition">
+                📤 Domain A (数据加密与根授权)
+            </button>
+            <button @click="activeTab = 'domainB'" :class="activeTab === 'domainB' ? 'border-blue-600 text-blue-600 font-bold bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'" class="px-5 py-3 border-b-2 rounded-t-lg transition">
+                🔗 Domain B (跨域二次委托)
+            </button>
+            <button @click="activeTab = 'domainC'" :class="activeTab === 'domainC' ? 'border-blue-600 text-blue-600 font-bold bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'" class="px-5 py-3 border-b-2 rounded-t-lg transition">
+                🔓 Domain C (链上校验与解密)
+            </button>
+            <button @click="activeTab = 'audit'" :class="activeTab === 'audit' ? 'border-red-600 text-red-600 font-bold bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'" class="px-5 py-3 border-b-2 rounded-t-lg transition">
+                🕵️ 撤销管理与后向追溯
+            </button>
+        </div>
+
+        <!-- 面板 1: Domain A 数据共享 -->
+        <div v-if="activeTab === 'domainA'" class="bg-white rounded-xl shadow-md p-6 grid grid-cols-2 gap-6">
+            <div>
+                <h2 class="text-lg font-bold mb-4 text-blue-700 border-b pb-2">数据共享配置 (Data Owner)</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">文件名称</label>
+                        <input v-model="formA.filename" type="text" class="w-full border rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">机密数据明文</label>
+                        <textarea v-model="formA.plaintext" rows="3" class="w-full border rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"></textarea>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">CP-ABE 访问策略限制</label>
+                        <input v-model="formA.policy" type="text" class="w-full border rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">接收方 (Domain B DS 钱包地址)</label>
+                        <input v-model="formA.receiver_address" type="text" class="w-full border rounded-lg p-2 text-sm font-mono text-xs focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <button @click="handleShareA" :disabled="loading" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 rounded-lg shadow transition">
+                        {{ loading ? '处理中...' : 'CP-ABE 加密并发起链上 Root 授权' }}
+                    </button>
+                </div>
+            </div>
+
+            <!-- 执行结果展示 -->
+            <div class="bg-slate-50 rounded-xl p-4 border font-mono text-xs space-y-3 overflow-x-auto">
+                <h3 class="font-bold text-slate-700 border-b pb-2 text-sm font-sans">链上 Root Token 状态</h3>
+                <div v-if="resultA">
+                    <p class="text-emerald-600 font-bold mb-2">{{ resultA.message }}</p>
+                    <p><span class="text-slate-400">Data ID:</span> {{ resultA.data_id }}</p>
+                    <p class="mt-2 break-all"><span class="text-slate-400">Root Token Hash:</span> <br><span class="text-blue-600">{{ resultA.root_hash }}</span></p>
+                </div>
+                <p v-else class="text-slate-400 italic">暂无共享记录，请填写左侧表单提交...</p>
+            </div>
+        </div>
+
+        <!-- 面板 2: Domain B 跨域委托 -->
+        <div v-if="activeTab === 'domainB'" class="bg-white rounded-xl shadow-md p-6 grid grid-cols-2 gap-6">
+            <div>
+                <h2 class="text-lg font-bold mb-4 text-indigo-700 border-b pb-2">跨域二次委托授权 (Domain B DS)</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">父 Token Hash (来自 Domain A)</label>
+                        <input v-model="formB.parent_hash" type="text" class="w-full border rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">接收方 (Domain C DU 钱包地址)</label>
+                        <input v-model="formB.receiver_address" type="text" class="w-full border rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">衍生策略</label>
+                        <input v-model="formB.derived_policy" type="text" class="w-full border rounded-lg p-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    <button @click="handleDelegateB" :disabled="loading" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg shadow transition">
+                        {{ loading ? '委托中...' : '生成衍生 Token 并挂载 Parent Hash' }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-slate-50 rounded-xl p-4 border font-mono text-xs space-y-3">
+                <h3 class="font-bold text-slate-700 border-b pb-2 text-sm font-sans">跨域委托结果</h3>
+                <div v-if="resultB">
+                    <p class="text-emerald-600 font-bold mb-2">{{ resultB.message }}</p>
+                    <p class="break-all"><span class="text-slate-400">Child Token Hash:</span> <br><span class="text-indigo-600">{{ resultB.child_hash }}</span></p>
+                </div>
+                <p v-else class="text-slate-400 italic">等待发起跨域委托...</p>
+            </div>
+        </div>
+
+        <!-- 面板 3: Domain C 链上校验与解密 -->
+        <div v-if="activeTab === 'domainC'" class="bg-white rounded-xl shadow-md p-6 grid grid-cols-2 gap-6">
+            <div>
+                <h2 class="text-lg font-bold mb-4 text-emerald-700 border-b pb-2">数据访问与校验 (Data User C)</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">访问者钱包地址 (DU C Address)</label>
+                        <input v-model="formC.wallet_address" type="text" class="w-full border rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-emerald-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">持有的 Token / Block Hash</label>
+                        <input v-model="formC.token_hash" @input="syncFormCHash" type="text" class="w-full border rounded-lg p-2 text-xs font-mono focus:ring-2 focus:ring-emerald-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">目标 Data ID</label>
+                        <input v-model="formC.data_id" type="text" class="w-full border rounded-lg p-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none">
+                    </div>
+                    <button @click="handleAccessC" :disabled="loading" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-lg shadow transition">
+                        {{ loading ? '校验解密中...' : '链上委托链校验 & CP-ABE 解密' }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-slate-50 rounded-xl p-4 border font-mono text-xs space-y-3">
+                <h3 class="font-bold text-slate-700 border-b pb-2 text-sm font-sans">解密结果展示</h3>
+                <div v-if="resultC">
+                    <p :class="resultC.success ? 'text-emerald-600' : 'text-red-600'" class="font-bold mb-2">{{ resultC.message }}</p>
+                    <div v-if="resultC.success" class="bg-white p-3 rounded border text-slate-800">
+                        <p class="font-sans font-bold text-xs text-slate-500 mb-1">解密出的明文数据:</p>
+                        <p class="text-sm font-sans text-emerald-800 font-bold">{{ resultC.plaintext }}</p>
+                    </div>
+                </div>
+                <p v-else class="text-slate-400 italic">请输入凭证发起访问校验...</p>
+            </div>
+        </div>
+
+        <!-- 面板 4: 撤销与审计追踪 -->
+        <div v-if="activeTab === 'audit'" class="bg-white rounded-xl shadow-md p-6 space-y-6">
+            <div class="grid grid-cols-2 gap-6">
+                <!-- 主动撤销 -->
+                <div class="border rounded-xl p-4 bg-red-50/50 border-red-100">
+                    <h3 class="font-bold text-red-700 mb-3 text-sm">🚫 主动撤销凭证 (Active Revocation)</h3>
+                    <div class="space-y-3">
+                        <input v-model="formAudit.revoke_hash" type="text" placeholder="输入要撤销的 Token Hash" class="w-full border rounded-lg p-2 text-xs font-mono">
+                        <button @click="handleRevoke" class="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-2 rounded-lg text-xs transition">
+                            向智能合约发送撤销交易
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 后向追溯 -->
+                <div class="border rounded-xl p-4 bg-slate-50 border-slate-200">
+                    <h3 class="font-bold text-slate-700 mb-3 text-sm">🕵️ 后向链条追溯 (Backward Traceability)</h3>
+                    <div class="space-y-3">
+                        <input v-model="formAudit.trace_hash" type="text" placeholder="输入终端 Token Hash" class="w-full border rounded-lg p-2 text-xs font-mono">
+                        <button @click="handleTrace" class="w-full bg-slate-700 hover:bg-slate-800 text-white font-semibold py-2 rounded-lg text-xs transition">
+                            从智能合约获取完整溯源路径
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 溯源路径可视化 -->
+            <div v-if="tracePath.length > 0" class="border rounded-xl p-4 bg-white">
+                <h4 class="font-bold text-xs text-slate-500 mb-3">链上溯源拓扑链条 (终端节点 ➔ 创世根节点):</h4>
+                <div class="flex items-center space-x-2 overflow-x-auto py-2">
+                    <template v-for="(hash, idx) in tracePath" :key="idx">
+                        <div class="bg-slate-100 border px-3 py-2 rounded-lg text-xs font-mono text-blue-700 shadow-sm shrink-0">
+                            {{ hash.substring(0, 10) }}...{{ hash.substring(hash.length - 6) }}
+                        </div>
+                        <span v-if="idx < tracePath.length - 1" class="text-slate-400 font-bold">➔</span>
+                    </template>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const { createApp, ref } = Vue;
+        const API_BASE = "http://127.0.0.1:5000/api/domain";
+
+        createApp({
+            setup() {
+                const activeTab = ref('domainA');
+                const loading = ref(false);
+
+                // 表单与结果状态
+                const formA = ref({ filename: '机密病历档案2026.txt', plaintext: '【患者特级机密】血糖: 5.6, 诊断结果良好', policy: 'DomainC_Doctor', receiver_address: '0x...', duration_seconds: 86400 });
+                const resultA = ref(null);
+
+                const formB = ref({ parent_hash: '', receiver_address: '0x...', derived_policy: 'DomainC_Doctor', duration_seconds: 43200 });
+                const resultB = ref(null);
+
+                const formC = ref({ wallet_address: '0x16f42132247b305aC55bF08b57Ba548dc972ff6f', token_hash: '', block_hash: '', data_id: '' });
+                const resultC = ref(null);
+
+                const formAudit = ref({ revoke_hash: '', trace_hash: '' });
+                const tracePath = ref([]);
+
+                const getErrMsg = (e) => e.response?.data?.message || e.message;
+
+                const syncFormCHash = () => {
+                    formC.value.block_hash = formC.value.token_hash;
+                };
+
+                // 1. Domain A 共享数据
+                const handleShareA = async () => {
+                    loading.value = true;
+                    try {
+                        const res = await axios.post(`${API_BASE}/share`, formA.value);
+                        resultA.value = res.data;
+                        formB.value.parent_hash = res.data.root_hash;
+                        formC.value.data_id = res.data.data_id;
+                    } catch (e) {
+                        alert(getErrMsg(e));
+                    } finally { loading.value = false; }
+                };
+
+                // 2. Domain B 委托数据
+                const handleDelegateB = async () => {
+                    loading.value = true;
+                    try {
+                        const res = await axios.post(`${API_BASE}/delegate`, formB.value);
+                        resultB.value = res.data;
+                        formC.value.token_hash = res.data.child_hash;
+                        formC.value.block_hash = res.data.child_hash;
+                        formAudit.value.revoke_hash = res.data.child_hash;
+                        formAudit.value.trace_hash = res.data.child_hash;
+                    } catch (e) {
+                        alert(getErrMsg(e));
+                    } finally { loading.value = false; }
+                };
+
+                // 3. Domain C 解密数据
+                const handleAccessC = async () => {
+                    loading.value = true;
+                    try {
+                        if (!formC.value.token_hash && formC.value.block_hash) {
+                            formC.value.token_hash = formC.value.block_hash;
+                        }
+                        const res = await axios.post(`${API_BASE}/access`, formC.value);
+                        resultC.value = res.data;
+                    } catch (e) {
+                        resultC.value = e.response?.data || { success: false, message: getErrMsg(e) };
+                    } finally { loading.value = false; }
+                };
+
+                // 4. 撤销管理
+                const handleRevoke = async () => {
+                    try {
+                        const res = await axios.post(`${API_BASE}/revoke`, { token_hash: formAudit.value.revoke_hash });
+                        alert(res.data.message);
+                    } catch (e) { alert(getErrMsg(e)); }
+                };
+
+                // 5. 链上追溯
+                const handleTrace = async () => {
+                    try {
+                        const res = await axios.post(`${API_BASE}/trace`, { token_hash: formAudit.value.trace_hash });
+                        tracePath.value = res.data.trace_path;
+                    } catch (e) { alert(getErrMsg(e)); }
+                };
+
+                return {
+                    activeTab, loading,
+                    formA, resultA, handleShareA,
+                    formB, resultB, handleDelegateB,
+                    formC, resultC, handleAccessC, syncFormCHash,
+                    formAudit, tracePath, handleRevoke, handleTrace
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

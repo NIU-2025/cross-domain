@@ -1,0 +1,27 @@
+# JavaScript dependencies and build output
+node_modules/
+dist/
+build/
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local environment configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime cryptographic material and encrypted payloads
+backend/crypto/system_keys/*
+!backend/crypto/system_keys/.gitkeep
+backend/storage/encrypted_files/*
+!backend/storage/encrypted_files/.gitkeep
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
