@@ -1,215 +1,344 @@
 
- // SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
 contract DelegationChain {
 
-    // Keep the nine fields used by the paper's delegation token.
+    // ==================== Token 数据结构 ====================
+
     struct Token {
         string dataId;
-        string issuer;
-        string receiver;
+        address issuer;
+        address receiver;
         string policy;
         uint256 expiry;
-        string parentHash;
-        string rootHash;
+        bytes32 parentHash;
+        bytes32 rootHash;
         uint256 timestamp;
-        string signature;
+        bool isValid;
     }
 
-    // The account deploying the contract manages revocation.
-    address public owner;
+    // TokenHash => Token
+    // 保持原 ABI 中 Tokens(bytes32) 的接口
+    mapping(bytes32 => Token) public Tokens;
 
-    // Preserve the original mapping-based storage interface:
-    // delegationChains(receiver, index).
-    mapping(string => Token[]) public delegationChains;
+    // Token 生成计数器，保证 Hash 唯一性
+    uint256 private tokenNonce;
 
-    // Revocation status is maintained separately from the nine-field token.
-    mapping(bytes32 => bool) private revokedTokens;
+    // ==================== 事件定义 ====================
 
-    // Preserve the original event signature.
-    event TokenStored(
-        string indexed receiver,
-        string dataId
+    event RootTokenMinted(
+        bytes32 indexed tokenHash,
+        string dataId,
+        address indexed issuer
     );
 
-    // Additional event for identifying the stored array index.
-    event TokenStoredDetailed(
-        string indexed receiver,
-        uint256 indexed index,
-        bytes32 tokenRef
+    event TokenDelegated(
+        bytes32 indexed tokenHash,
+        bytes32 indexed parentHash,
+        address indexed receiver
     );
 
     event TokenRevoked(
-        string indexed receiver,
-        uint256 indexed index,
-        bytes32 tokenRef,
-        address revokedBy
+        bytes32 indexed tokenHash,
+        address indexed revoker
     );
 
-    modifier onlyOwner() {
-        require(msg.sender == owner, "Only owner");
-        _;
-    }
+    // ==================== 1. 铸造根 Token ====================
 
-    constructor() {
-        owner = msg.sender;
-    }
-
-    // Store a delegation token.
-    function storeToken(
+    function mintRootToken(
         string calldata _dataId,
-        string calldata _issuer,
-        string calldata _receiver,
+        address _receiver,
         string calldata _policy,
-        uint256 _expiry,
-        string calldata _parentHash,
-        string calldata _rootHash,
-        uint256 _timestamp,
-        string calldata _signature
-    ) external {
-        delegationChains[_receiver].push(
-            Token({
-                dataId: _dataId,
-                issuer: _issuer,
-                receiver: _receiver,
-                policy: _policy,
-                expiry: _expiry,
-                parentHash: _parentHash,
-                rootHash: _rootHash,
-                timestamp: _timestamp,
-                signature: _signature
-            })
-        );
+        uint256 _durationInSeconds
+    ) external returns (bytes32) {
 
-        uint256 index =
-            delegationChains[_receiver].length - 1;
-
-        bytes32 ref = _tokenRef(_receiver, index);
-
-        emit TokenStored(_receiver, _dataId);
-        emit TokenStoredDetailed(_receiver, index, ref);
-    }
-
-    // Retrieve all nine token fields.
-    function getToken(
-        string calldata receiver,
-        uint256 index
-    )
-        external
-        view
-        returns (
-            string memory dataId,
-            string memory issuer,
-            string memory tokenReceiver,
-            string memory policy,
-            uint256 expiry,
-            string memory parentHash,
-            string memory rootHash,
-            uint256 timestamp,
-            string memory signature
-        )
-    {
         require(
-            index < delegationChains[receiver].length,
-            "Token does not exist"
+            _receiver != address(0),
+            "Invalid receiver"
         );
 
-        Token storage t = delegationChains[receiver][index];
-
-        return (
-            t.dataId,
-            t.issuer,
-            t.receiver,
-            t.policy,
-            t.expiry,
-            t.parentHash,
-            t.rootHash,
-            t.timestamp,
-            t.signature
+        require(
+            _durationInSeconds > 0,
+            "Invalid duration"
         );
+
+        uint256 expiry =
+            block.timestamp + _durationInSeconds;
+
+        uint256 currentNonce = tokenNonce;
+        tokenNonce++;
+
+        bytes32 tokenHash = keccak256(
+            abi.encode(
+                block.chainid,
+                address(this),
+                _dataId,
+                msg.sender,
+                _receiver,
+                _policy,
+                expiry,
+                block.timestamp,
+                currentNonce
+            )
+        );
+
+        Tokens[tokenHash] = Token({
+            dataId: _dataId,
+            issuer: msg.sender,
+            receiver: _receiver,
+            policy: _policy,
+            expiry: expiry,
+            parentHash: bytes32(0),
+            rootHash: tokenHash,
+            timestamp: block.timestamp,
+            isValid: true
+        });
+
+        emit RootTokenMinted(
+            tokenHash,
+            _dataId,
+            msg.sender
+        );
+
+        return tokenHash;
     }
 
-    // Return the number of tokens associated with a receiver.
-    function tokenCount(
-        string calldata receiver
-    ) external view returns (uint256) {
-        return delegationChains[receiver].length;
+    // ==================== 2. 跨域二次委托 ====================
+
+    function delegateToken(
+        bytes32 _parentHash,
+        address _receiver,
+        string calldata _derivedPolicy,
+        uint256 _durationInSeconds
+    ) external returns (bytes32) {
+
+        require(
+            Tokens[_parentHash].issuer != address(0),
+            "Parent token not found"
+        );
+
+        require(
+            verifyChain(_parentHash),
+            "Parent chain is invalid"
+        );
+
+        Token storage parent = Tokens[_parentHash];
+
+        // 只有父 Token 的接收方可以继续委托
+        require(
+            msg.sender == parent.receiver,
+            "Only parent receiver can delegate"
+        );
+
+        require(
+            _receiver != address(0),
+            "Invalid receiver"
+        );
+
+        require(
+            _durationInSeconds > 0,
+            "Invalid duration"
+        );
+
+        uint256 requestedExpiry =
+            block.timestamp + _durationInSeconds;
+
+        // 子 Token 不能超过父 Token 的有效期
+        uint256 expiry = requestedExpiry;
+
+        if (expiry > parent.expiry) {
+            expiry = parent.expiry;
+        }
+
+        uint256 currentNonce = tokenNonce;
+        tokenNonce++;
+
+        bytes32 tokenHash = keccak256(
+            abi.encode(
+                block.chainid,
+                address(this),
+                _parentHash,
+                msg.sender,
+                _receiver,
+                _derivedPolicy,
+                expiry,
+                block.timestamp,
+                currentNonce
+            )
+        );
+
+        Tokens[tokenHash] = Token({
+            dataId: parent.dataId,
+            issuer: msg.sender,
+            receiver: _receiver,
+            policy: _derivedPolicy,
+            expiry: expiry,
+            parentHash: _parentHash,
+            rootHash: parent.rootHash,
+            timestamp: block.timestamp,
+            isValid: true
+        });
+
+        emit TokenDelegated(
+            tokenHash,
+            _parentHash,
+            _receiver
+        );
+
+        return tokenHash;
     }
 
-    // Revoke a token. Only the deploying account can call this function.
+    // ==================== 3. 撤销 Token ====================
+
     function revokeToken(
-        string calldata receiver,
-        uint256 index
-    ) external onlyOwner {
+        bytes32 _TokenHash
+    ) external {
+
         require(
-            index < delegationChains[receiver].length,
+            Tokens[_TokenHash].issuer != address(0),
             "Token does not exist"
         );
 
-        bytes32 ref = _tokenRef(receiver, index);
+        Token storage token = Tokens[_TokenHash];
 
-        require(!revokedTokens[ref], "Already revoked");
+        // 只有 Token 的签发者可以撤销该 Token
+        require(
+            msg.sender == token.issuer,
+            "Only issuer can revoke"
+        );
 
-        revokedTokens[ref] = true;
+        require(
+            token.isValid,
+            "Token already revoked"
+        );
+
+        token.isValid = false;
 
         emit TokenRevoked(
-            receiver,
-            index,
-            ref,
+            _TokenHash,
             msg.sender
         );
     }
 
-    // Query the revocation status.
-    function isRevoked(
-        string calldata receiver,
-        uint256 index
-    ) external view returns (bool) {
-        require(
-            index < delegationChains[receiver].length,
-            "Token does not exist"
-        );
+    // ==================== 4. 验证完整授权链 ====================
 
-        return revokedTokens[_tokenRef(receiver, index)];
+    function verifyChain(
+        bytes32 _TokenHash
+    ) public view returns (bool) {
+
+        Token storage firstToken = Tokens[_TokenHash];
+
+        if (firstToken.issuer == address(0)) {
+            return false;
+        }
+
+        bytes32 expectedRootHash = firstToken.rootHash;
+
+        bytes32 currentHash = _TokenHash;
+
+        // 最多验证 64 层委托关系
+        uint256 depth = 0;
+
+        while (true) {
+
+            if (depth >= 64) {
+                return false;
+            }
+
+            Token storage current = Tokens[currentHash];
+
+            // Token 必须存在、未撤销且未过期
+            if (
+                current.issuer == address(0) ||
+                !current.isValid ||
+                block.timestamp >= current.expiry
+            ) {
+                return false;
+            }
+
+            // 所有节点必须属于同一个根 Token
+            if (current.rootHash != expectedRootHash) {
+                return false;
+            }
+
+            // 到达根 Token
+            if (current.parentHash == bytes32(0)) {
+
+                return (
+                    currentHash == expectedRootHash &&
+                    current.rootHash == currentHash
+                );
+            }
+
+            Token storage parent = Tokens[current.parentHash];
+
+            if (parent.issuer == address(0)) {
+                return false;
+            }
+
+            // 子 Token 的签发者必须是父 Token 的接收方
+            if (current.issuer != parent.receiver) {
+                return false;
+            }
+
+            // 子 Token 和父 Token 必须对应同一份数据
+            if (
+                keccak256(bytes(current.dataId)) !=
+                keccak256(bytes(parent.dataId))
+            ) {
+                return false;
+            }
+
+            currentHash = current.parentHash;
+
+            depth++;
+        }
+
+        return false;
     }
 
-    // Check whether a token is unrevoked and has not expired.
-    function isActive(
-        string calldata receiver,
-        uint256 index
-    ) external view returns (bool) {
-        require(
-            index < delegationChains[receiver].length,
-            "Token does not exist"
-        );
+    // ==================== 5. 后向授权链追溯 ====================
 
-        Token storage t = delegationChains[receiver][index];
+    function traceChain(
+        bytes32 _TokenHash
+    ) external view returns (bytes32[] memory) {
 
-        return (
-            !revokedTokens[_tokenRef(receiver, index)]
-            && block.timestamp < t.expiry
-        );
-    }
+        if (Tokens[_TokenHash].issuer == address(0)) {
+            return new bytes32[](0);
+        }
 
-    // Obtain the reference used to track revocation.
-    function getTokenRef(
-        string calldata receiver,
-        uint256 index
-    ) external view returns (bytes32) {
-        require(
-            index < delegationChains[receiver].length,
-            "Token does not exist"
-        );
+        uint256 count = 0;
 
-        return _tokenRef(receiver, index);
-    }
+        bytes32 currentHash = _TokenHash;
 
-    function _tokenRef(
-        string memory receiver,
-        uint256 index
-    ) internal pure returns (bytes32) {
-        return keccak256(abi.encode(receiver, index));
+        // 统计完整授权链的节点数量
+        while (
+            currentHash != bytes32(0) &&
+            count < 64
+        ) {
+
+            if (Tokens[currentHash].issuer == address(0)) {
+                break;
+            }
+
+            count++;
+
+            currentHash = Tokens[currentHash].parentHash;
+        }
+
+        bytes32[] memory path = new bytes32[](count);
+
+        currentHash = _TokenHash;
+
+        // 从当前子 Token 开始，逐级回溯到根 Token
+        for (uint256 i = 0; i < count; i++) {
+
+            path[i] = currentHash;
+
+            currentHash = Tokens[currentHash].parentHash;
+        }
+
+        return path;
     }
 }
-
